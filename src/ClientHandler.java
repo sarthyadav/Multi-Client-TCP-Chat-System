@@ -3,19 +3,14 @@ import java.net.*;
 import java.util.List;
 
 /**
- * Step 3: now holds a reference to the shared client list so it can
- * broadcast to everyone else. Two synchronization concerns here:
+ * Step 4: cleanup is now resilient to partial failure. Previously, if
+ * broadcasting the "left the chat" message threw (say, because another
+ * client's socket was already dead), the socket.close() right after it
+ * would never run - a leaked socket. Now each cleanup action is wrapped
+ * independently so one failing doesn't skip the others.
  *
- * 1. Iterating `clients` to broadcast - safe without extra locking because
- *    it's a CopyOnWriteArrayList (see Server.java for why).
- *
- * 2. Writing to THIS handler's own PrintWriter - this is NOT automatically
- *    safe. Two different sender threads could both try to broadcast to me
- *    at the same instant, both calling my sendMessage() concurrently. If I
- *    don't guard the actual write, their bytes can interleave mid-message
- *    on the wire. That's what the synchronized keyword on sendMessage() is
- *    for - only one thread can be inside that method for a given
- *    ClientHandler instance at a time.
+ * Also tracking WHY a client disconnected (graceful /quit vs abrupt drop)
+ * for clearer logging - useful when debugging which one actually happened.
  */
 public class ClientHandler implements Runnable {
 
@@ -23,6 +18,10 @@ public class ClientHandler implements Runnable {
     private final List<ClientHandler> clients;
     private PrintWriter out;
     private String clientLabel;
+
+    // Tracks whether the client asked to leave, vs the connection just
+    // dying underneath us. Set right before we break out of the read loop.
+    private volatile boolean quitGracefully = false;
 
     public ClientHandler(Socket clientSocket, List<ClientHandler> clients) {
         this.clientSocket = clientSocket;
@@ -35,8 +34,6 @@ public class ClientHandler implements Runnable {
                 BufferedReader in = new BufferedReader(
                         new InputStreamReader(clientSocket.getInputStream()))
         ) {
-            // out is a field now (not a local try-with-resources var) since
-            // other threads need to reach it via sendMessage() to broadcast.
             out = new PrintWriter(clientSocket.getOutputStream(), true);
             clientLabel = clientSocket.getInetAddress() + ":" + clientSocket.getPort();
 
@@ -48,45 +45,65 @@ public class ClientHandler implements Runnable {
                 System.out.println("[" + clientLabel + "] " + line);
 
                 if (line.equalsIgnoreCase("/quit")) {
+                    quitGracefully = true;
                     sendMessage("Goodbye.");
                     break;
                 }
 
-                // Broadcast to everyone EXCEPT the sender - excludeSelf
-                // param stops you seeing your own message echoed back.
                 broadcast(clientLabel + ": " + line, this);
             }
+            // If readLine() returned null instead of us breaking on /quit,
+            // that means the client closed the connection without saying
+            // goodbye (closed terminal, network drop, etc) - quitGracefully
+            // stays false, and we'll log that distinction below.
 
         } catch (IOException e) {
-            System.err.println("Connection error with " + clientSocket.getInetAddress()
-                    + ": " + e.getMessage());
+            // This is the "connection actively broke while we were using
+            // it" case - different from a clean null return above. Both are
+            // realistic ways to lose a client, not necessarily bugs.
+            System.err.println(safeLabel() + " connection error: " + e.getMessage());
         } finally {
-            // Basic cleanup for now - Step 4 handles this more carefully
-            // (e.g. distinguishing graceful vs dropped connections).
-            clients.remove(this);
-            broadcast(clientLabel + " has left the chat.", this);
-            try {
-                clientSocket.close();
-                System.out.println("Closed connection: " + clientLabel);
-            } catch (IOException e) {
-                System.err.println("Error closing socket: " + e.getMessage());
-            }
+            cleanup();
         }
     }
 
     /**
-     * Sends a message to just this client. synchronized so two threads
-     * broadcasting to the same recipient at once can't interleave their
-     * writes on this PrintWriter.
+     * Cleanup with each step isolated - if one throws, the rest still run.
+     * Order matters: remove from the shared list FIRST so no other thread
+     * can try to broadcast to a socket we're about to close.
      */
+    private void cleanup() {
+        clients.remove(this);
+
+        try {
+            String reason = quitGracefully ? "left the chat" : "disconnected unexpectedly";
+            broadcast(safeLabel() + " has " + reason + ".", this);
+        } catch (Exception e) {
+            System.err.println("Failed to broadcast disconnect notice for "
+                    + safeLabel() + ": " + e.getMessage());
+        }
+
+        try {
+            clientSocket.close();
+            System.out.println(safeLabel() + " connection closed ("
+                    + (quitGracefully ? "graceful quit" : "dropped") + ").");
+        } catch (IOException e) {
+            System.err.println("Error closing socket for " + safeLabel()
+                    + ": " + e.getMessage());
+        }
+    }
+
+    // clientLabel might still be null if the client disconnected before we
+    // finished the handshake in run() - fall back to something readable
+    // instead of printing "null" in logs.
+    private String safeLabel() {
+        return clientLabel != null ? clientLabel : clientSocket.getInetAddress().toString();
+    }
+
     public synchronized void sendMessage(String message) {
         out.println(message);
     }
 
-    /**
-     * Sends a message to every connected client except the one passed in
-     * (usually the sender, so they don't see their own message echoed).
-     */
     private void broadcast(String message, ClientHandler excludeSelf) {
         for (ClientHandler client : clients) {
             if (client != excludeSelf) {
