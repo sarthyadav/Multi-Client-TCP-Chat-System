@@ -1,13 +1,18 @@
-
 import java.io.*;
 import java.net.*;
 
 /**
- * Step 1: basic client. Connects to the server, lets me type messages from
- * stdin, sends them, and prints whatever comes back.
+ * Step 3: client needs a rework here. Before, it was strict request/response
+ * - send a line, read exactly one line back. That breaks now that the
+ * server can push messages to me at ANY time (someone else's chat message,
+ * a join/leave notice) - not just right after I send something.
  *
- * Still single-threaded and blocking - I'll only be able to send a message
- * and read the response in strict turns for now. That's fine for Step 1.
+ * Fix: split into two threads.
+ *   - main thread: reads my keyboard input, sends it.
+ *   - a second thread: continuously reads from the socket and prints
+ *     whatever arrives, whenever it arrives.
+ * These run independently so incoming broadcasts don't have to wait for me
+ * to type something first.
  */
 public class Client {
 
@@ -23,19 +28,30 @@ public class Client {
                 BufferedReader stdIn = new BufferedReader(
                         new InputStreamReader(System.in))
         ) {
-            System.out.println("Connected to server. Type a message ('/quit' to exit).");
+            System.out.println("Connected. Type a message ('/quit' to exit).");
 
+            // Listener thread - just prints whatever the server sends, in a
+            // loop, forever (until the connection closes). This is what
+            // lets broadcasts show up without me having to type anything.
+            Thread listenerThread = new Thread(() -> {
+                try {
+                    String serverMessage;
+                    while ((serverMessage = in.readLine()) != null) {
+                        System.out.println(serverMessage);
+                    }
+                } catch (IOException e) {
+                    System.out.println("Disconnected from server.");
+                }
+            });
+            listenerThread.start();
+
+            // Main thread stays focused on reading my input and sending it.
             String userInput;
             while ((userInput = stdIn.readLine()) != null) {
                 out.println(userInput);
-
                 if (userInput.equalsIgnoreCase("/quit")) {
-                    System.out.println(in.readLine());
                     break;
                 }
-
-                String response = in.readLine();
-                System.out.println(response);
             }
 
         } catch (UnknownHostException e) {
