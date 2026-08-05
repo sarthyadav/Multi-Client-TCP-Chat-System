@@ -1,0 +1,30 @@
+# Compiled class files
+*.class
+out/
+bin/
+
+# IntelliJ
+.idea/
+*.iml
+*.iws
+
+# VS Code (in case I switch editors later)
+.vscode/
+
+# Eclipse
+.classpath
+.project
+.settings/
+
+# Logs (will be generated in Step 5)
+*.log
+logs/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Maven/Gradle build output (in case I add a build tool later)
+target/
+build/
+.gradle/
