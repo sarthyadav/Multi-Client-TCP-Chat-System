@@ -2,13 +2,15 @@ import java.io.*;
 import java.net.*;
 
 /**
- * Step 1: single-client server.
+ * Step 2: multi-client server.
  *
- * This is intentionally the dumbest possible version - one server, one client,
- * no threading. Just proving I understand the raw socket lifecycle before I
- * add concurrency on top of it in Step 2.
- *
- * Flow: bind -> accept (blocks until someone connects) -> read/write -> close.
+ * Big change from Step 1 - main() no longer talks to a client directly.
+ * Its ONLY job now is to sit in a loop calling accept(), and the instant a
+ * client connects, spin up a new thread for them and go straight back to
+ * accept() for the next one. This is what lets multiple clients be
+ * connected at the same time - each has its own thread doing its own
+ * blocking reads, so one client waiting on input doesn't stop the server
+ * from accepting someone else.
  */
 public class Server {
 
@@ -19,45 +21,19 @@ public class Server {
 
         try (ServerSocket serverSocket = new ServerSocket(PORT)) {
 
-            System.out.println("Waiting for a client to connect...");
+            System.out.println("Waiting for clients to connect...");
 
-            Socket clientSocket = serverSocket.accept();
-            System.out.println("Client connected: " + clientSocket.getInetAddress());
+            while (true) {
+                Socket clientSocket = serverSocket.accept();
+                System.out.println("Client connected: " + clientSocket.getInetAddress());
 
-            handleClient(clientSocket);
-
-        } catch (IOException e) {
-            System.err.println("Server failed to start or crashed: " + e.getMessage());
-        }
-    }
-
-    private static void handleClient(Socket clientSocket) {
-        try (
-                BufferedReader in = new BufferedReader(
-                        new InputStreamReader(clientSocket.getInputStream()));
-                PrintWriter out = new PrintWriter(clientSocket.getOutputStream(), true)
-        ) {
-            String line;
-            while ((line = in.readLine()) != null) {
-                System.out.println("Received: " + line);
-
-                if (line.equalsIgnoreCase("/quit")) {
-                    out.println("Goodbye.");
-                    break;
-                }
-
-                out.println("Echo: " + line);
+                ClientHandler handler = new ClientHandler(clientSocket);
+                Thread clientThread = new Thread(handler);
+                clientThread.start();
             }
 
         } catch (IOException e) {
-            System.err.println("Connection error: " + e.getMessage());
-        } finally {
-            try {
-                clientSocket.close();
-                System.out.println("Client disconnected, socket closed.");
-            } catch (IOException e) {
-                System.err.println("Error closing socket: " + e.getMessage());
-            }
+            System.err.println("Server failed to start: " + e.getMessage());
         }
     }
 }
