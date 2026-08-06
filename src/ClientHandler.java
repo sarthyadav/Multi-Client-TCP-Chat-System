@@ -1,26 +1,24 @@
 import java.io.*;
 import java.net.*;
 import java.util.List;
+import java.util.logging.Logger;
 
 /**
- * Step 4: cleanup is now resilient to partial failure. Previously, if
- * broadcasting the "left the chat" message threw (say, because another
- * client's socket was already dead), the socket.close() right after it
- * would never run - a leaked socket. Now each cleanup action is wrapped
- * independently so one failing doesn't skip the others.
- *
- * Also tracking WHY a client disconnected (graceful /quit vs abrupt drop)
- * for clearer logging - useful when debugging which one actually happened.
+ * Step 5: switched all System.out/err calls to the shared logger, and added
+ * a max message length check - readLine() will happily buffer an
+ * unbounded amount of data if a client sends a huge line with no newline,
+ * which is a cheap way to eat server memory. We cap it and disconnect
+ * anyone who violates it rather than trusting client input blindly.
  */
 public class ClientHandler implements Runnable {
 
+    private static final int MAX_MESSAGE_LENGTH = 2000;
+
     private final Socket clientSocket;
     private final List<ClientHandler> clients;
+    private final Logger logger = ServerLogger.get();
     private PrintWriter out;
     private String clientLabel;
-
-    // Tracks whether the client asked to leave, vs the connection just
-    // dying underneath us. Set right before we break out of the read loop.
     private volatile boolean quitGracefully = false;
 
     public ClientHandler(Socket clientSocket, List<ClientHandler> clients) {
@@ -37,12 +35,20 @@ public class ClientHandler implements Runnable {
             out = new PrintWriter(clientSocket.getOutputStream(), true);
             clientLabel = clientSocket.getInetAddress() + ":" + clientSocket.getPort();
 
-            System.out.println(clientLabel + " joined.");
+            logger.info(clientLabel + " joined.");
             broadcast(clientLabel + " has joined the chat.", this);
 
             String line;
             while ((line = in.readLine()) != null) {
-                System.out.println("[" + clientLabel + "] " + line);
+
+                if (line.length() > MAX_MESSAGE_LENGTH) {
+                    logger.warning(clientLabel + " sent an oversized message ("
+                            + line.length() + " chars) - disconnecting.");
+                    sendMessage("Message too long. Disconnecting.");
+                    break;
+                }
+
+                logger.info("[" + clientLabel + "] " + line);
 
                 if (line.equalsIgnoreCase("/quit")) {
                     quitGracefully = true;
@@ -52,26 +58,14 @@ public class ClientHandler implements Runnable {
 
                 broadcast(clientLabel + ": " + line, this);
             }
-            // If readLine() returned null instead of us breaking on /quit,
-            // that means the client closed the connection without saying
-            // goodbye (closed terminal, network drop, etc) - quitGracefully
-            // stays false, and we'll log that distinction below.
 
         } catch (IOException e) {
-            // This is the "connection actively broke while we were using
-            // it" case - different from a clean null return above. Both are
-            // realistic ways to lose a client, not necessarily bugs.
-            System.err.println(safeLabel() + " connection error: " + e.getMessage());
+            logger.warning(safeLabel() + " connection error: " + e.getMessage());
         } finally {
             cleanup();
         }
     }
 
-    /**
-     * Cleanup with each step isolated - if one throws, the rest still run.
-     * Order matters: remove from the shared list FIRST so no other thread
-     * can try to broadcast to a socket we're about to close.
-     */
     private void cleanup() {
         clients.remove(this);
 
@@ -79,23 +73,19 @@ public class ClientHandler implements Runnable {
             String reason = quitGracefully ? "left the chat" : "disconnected unexpectedly";
             broadcast(safeLabel() + " has " + reason + ".", this);
         } catch (Exception e) {
-            System.err.println("Failed to broadcast disconnect notice for "
+            logger.warning("Failed to broadcast disconnect notice for "
                     + safeLabel() + ": " + e.getMessage());
         }
 
         try {
             clientSocket.close();
-            System.out.println(safeLabel() + " connection closed ("
+            logger.info(safeLabel() + " connection closed ("
                     + (quitGracefully ? "graceful quit" : "dropped") + ").");
         } catch (IOException e) {
-            System.err.println("Error closing socket for " + safeLabel()
-                    + ": " + e.getMessage());
+            logger.warning("Error closing socket for " + safeLabel() + ": " + e.getMessage());
         }
     }
 
-    // clientLabel might still be null if the client disconnected before we
-    // finished the handshake in run() - fall back to something readable
-    // instead of printing "null" in logs.
     private String safeLabel() {
         return clientLabel != null ? clientLabel : clientSocket.getInetAddress().toString();
     }

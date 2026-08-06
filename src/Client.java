@@ -1,5 +1,6 @@
 import java.io.*;
 import java.net.*;
+import java.util.Scanner;
 
 /**
  * Step 3: client needs a rework here. Before, it was strict request/response

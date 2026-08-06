@@ -18,6 +18,7 @@ bin/
 
 # Logs (will be generated in Step 5)
 *.log
+*.log.lck
 logs/
 
 # OS junk
