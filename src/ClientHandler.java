@@ -4,11 +4,11 @@ import java.util.List;
 import java.util.logging.Logger;
 
 /**
- * Step 5: switched all System.out/err calls to the shared logger, and added
- * a max message length check - readLine() will happily buffer an
- * unbounded amount of data if a client sends a huge line with no newline,
- * which is a cheap way to eat server memory. We cap it and disconnect
- * anyone who violates it rather than trusting client input blindly.
+ * Step 5 (revised): every log line and broadcast now uses the friendly
+ * displayName (e.g. "Client-1") instead of raw IP:port. The address is
+ * still logged once at connect time in Server, for anyone who actually
+ * needs it for debugging - it's just not repeated on every single line
+ * anymore.
  */
 public class ClientHandler implements Runnable {
 
@@ -17,13 +17,14 @@ public class ClientHandler implements Runnable {
     private final Socket clientSocket;
     private final List<ClientHandler> clients;
     private final Logger logger = ServerLogger.get();
+    private final String displayName;
     private PrintWriter out;
-    private String clientLabel;
     private volatile boolean quitGracefully = false;
 
-    public ClientHandler(Socket clientSocket, List<ClientHandler> clients) {
+    public ClientHandler(Socket clientSocket, List<ClientHandler> clients, String displayName) {
         this.clientSocket = clientSocket;
         this.clients = clients;
+        this.displayName = displayName;
     }
 
     @Override
@@ -33,22 +34,20 @@ public class ClientHandler implements Runnable {
                         new InputStreamReader(clientSocket.getInputStream()))
         ) {
             out = new PrintWriter(clientSocket.getOutputStream(), true);
-            clientLabel = clientSocket.getInetAddress() + ":" + clientSocket.getPort();
 
-            logger.info(clientLabel + " joined.");
-            broadcast(clientLabel + " has joined the chat.", this);
+            sendMessage("Welcome! You are " + displayName + ".");
+            logger.info(displayName + " joined.");
+            broadcast(displayName + " has joined the chat.", this);
 
             String line;
             while ((line = in.readLine()) != null) {
 
                 if (line.length() > MAX_MESSAGE_LENGTH) {
-                    logger.warning(clientLabel + " sent an oversized message ("
+                    logger.warning(displayName + " sent an oversized message ("
                             + line.length() + " chars) - disconnecting.");
                     sendMessage("Message too long. Disconnecting.");
                     break;
                 }
-
-                logger.info("[" + clientLabel + "] " + line);
 
                 if (line.equalsIgnoreCase("/quit")) {
                     quitGracefully = true;
@@ -56,11 +55,19 @@ public class ClientHandler implements Runnable {
                     break;
                 }
 
-                broadcast(clientLabel + ": " + line, this);
+                // Log a condensed single-line version - if this was a
+                // coalesced multi-line paste, "\n" markers become " | " so
+                // one chat message stays one log entry instead of sprawling
+                // across the log file.
+                String logSafeLine = line.replace("\\n", " | ");
+                logger.info(displayName + ": " + logSafeLine);
+                logger.info(""); // blank spacer - makes it easier to tell where one message ends and the next begins
+
+                broadcast(displayName + ": " + line, this);
             }
 
         } catch (IOException e) {
-            logger.warning(safeLabel() + " connection error: " + e.getMessage());
+            logger.warning(displayName + " connection error: " + e.getMessage());
         } finally {
             cleanup();
         }
@@ -71,23 +78,19 @@ public class ClientHandler implements Runnable {
 
         try {
             String reason = quitGracefully ? "left the chat" : "disconnected unexpectedly";
-            broadcast(safeLabel() + " has " + reason + ".", this);
+            broadcast(displayName + " has " + reason + ".", this);
         } catch (Exception e) {
             logger.warning("Failed to broadcast disconnect notice for "
-                    + safeLabel() + ": " + e.getMessage());
+                    + displayName + ": " + e.getMessage());
         }
 
         try {
             clientSocket.close();
-            logger.info(safeLabel() + " connection closed ("
+            logger.info(displayName + " connection closed ("
                     + (quitGracefully ? "graceful quit" : "dropped") + ").");
         } catch (IOException e) {
-            logger.warning("Error closing socket for " + safeLabel() + ": " + e.getMessage());
+            logger.warning("Error closing socket for " + displayName + ": " + e.getMessage());
         }
-    }
-
-    private String safeLabel() {
-        return clientLabel != null ? clientLabel : clientSocket.getInetAddress().toString();
     }
 
     public synchronized void sendMessage(String message) {

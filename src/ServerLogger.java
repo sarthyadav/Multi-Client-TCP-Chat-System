@@ -1,4 +1,3 @@
-
 import java.io.IOException;
 import java.util.logging.*;
 
@@ -28,6 +27,12 @@ public class ServerLogger {
         SimpleFormatter formatter = new SimpleFormatter() {
             @Override
             public String format(LogRecord record) {
+                // Empty-message log calls are used as spacers between chat
+                // messages - print just a blank line, not a timestamped
+                // line with nothing in it.
+                if (record.getMessage().isEmpty()) {
+                    return String.format("%n");
+                }
                 return String.format("[%1$tF %1$tT] [%2$s] %3$s%n",
                         record.getMillis(), record.getLevel(), record.getMessage());
             }
